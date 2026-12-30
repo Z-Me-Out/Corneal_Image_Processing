@@ -230,29 +230,60 @@ def generate_dataset(n_per_stage=40, seed=0):
 
 
 # ===========================================================================
-# 2. DATASET DOWNLOAD (best-effort)
+# 2. Dataset download (best-effort, no auth required for the fallbacks)
 # ===========================================================================
+
+# --- HuggingFace: public datasets, no auth needed ---
+HF_CANDIDATES = [
+    "keremberke/ocular-disease-classification",
+    "keremberke/eye-disease-classification",
+]
+
+# --- Direct URLs: add your own Zenodo / Figshare / GitHub releases ---
+# Format: (name, url)
+DIRECT_URLS = [
+    # Example:
+    # ("corneal_ulcer_zenodo",
+    #  "https://zenodo.org/record/XXXXXXX/files/corneal_ulcer.zip"),
+]
+
+# --- Kaggle: optional, needs ~/.kaggle/kaggle.json or KAGGLE_* env vars ---
 KAGGLE_CANDIDATES = [
     "andrewmvd/corneal-ulcer",
     "prasetyowira/eye-disease",
 ]
-HF_CANDIDATES = [
-    "keratitis",
-    "corneal-ulcer",
-]
 
 
-def _download_kaggle(slug, dest):
+def _download_medmnist(dest, max_per_dataset=500):
+    """MedMNIST eye datasets (OCTMNIST, RetinaMNIST)  public, no auth."""
     try:
-        from kaggle.api.kaggle_api_extended import KaggleApi
-        api = KaggleApi()
-        api.authenticate()
-        api.dataset_download_files(slug, path=str(dest), unzip=True)
-        print(f"[ok] kaggle:{slug} -> {dest}")
-        return True
-    except Exception as e:
-        print(f"[skip] kaggle:{slug}: {e}")
+        import numpy as np
+        from PIL import Image as PILImage
+        from medmnist import OCTMNIST, RetinaMNIST
+    except ImportError:
+        print("[skip] medmnist: pip install medmnist")
         return False
+
+    ok = False
+    for cls, name in [(OCTMNIST, "octmnist"), (RetinaMNIST, "retinamnist")]:
+        try:
+            out = Path(dest) / name
+            out.mkdir(parents=True, exist_ok=True)
+            ds = cls(split="train", download=True, root=str(out))
+            cnt = 0
+            for i in range(min(len(ds), max_per_dataset)):
+                arr, label = ds[i]
+                img = PILImage.fromarray(np.array(arr))
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+                lbl = int(np.array(label).ravel()[0])
+                img.save(out / f"img_{i:05d}_label{lbl}.png")
+                cnt += 1
+            print(f"[ok] medmnist:{name} -> {cnt} images")
+            ok = True
+        except Exception as e:
+            print(f"[skip] medmnist:{name}: {e}")
+    return ok
 
 
 def _download_hf(name, dest):
@@ -275,21 +306,65 @@ def _download_hf(name, dest):
         return False
 
 
+def _download_direct(name, url, dest):
+    """Download from a direct URL (Zenodo / Figshare / GitHub releases)."""
+    try:
+        import urllib.request
+        dest = Path(dest); dest.mkdir(parents=True, exist_ok=True)
+        target = dest / name
+        urllib.request.urlretrieve(url, target)
+        print(f"[ok] direct:{name} -> {target}")
+        if str(target).endswith(".zip"):
+            try:
+                import zipfile
+                with zipfile.ZipFile(target) as z:
+                    z.extractall(dest)
+                print(f"[ok] extracted {target}")
+            except Exception:
+                pass
+        return True
+    except Exception as e:
+        print(f"[skip] direct:{name}: {e}")
+        return False
+
+
+def _download_kaggle(slug, dest):
+    try:
+        from kaggle.api.kaggle_api_extended import KaggleApi
+        api = KaggleApi(); api.authenticate()
+        api.dataset_download_files(slug, path=str(dest), unzip=True)
+        print(f"[ok] kaggle:{slug} -> {dest}"); return True
+    except Exception as e:
+        print(f"[skip] kaggle:{slug}: {e}"); return False
+
+
 def auto_download(dest=None):
-    dest = Path(dest or RAW_DIR)
-    dest.mkdir(parents=True, exist_ok=True)
+    """Try public datasets. No Kaggle token required  Kaggle is last."""
+    dest = Path(dest or RAW_DIR); dest.mkdir(parents=True, exist_ok=True)
     roots = []
+
+    # 1. MedMNIST  public, no auth, eye-related (primary fallback)
+    if _download_medmnist(dest / "medmnist"):
+        roots.append(str(dest / "medmnist"))
+
+    # 2. HuggingFace  public datasets, no auth
+    for name in HF_CANDIDATES:
+        if _download_hf(name, dest / name.replace("/", "_")):
+            roots.append(str(dest / name.replace("/", "_")))
+
+    # 3. Direct URLs  user-configurable, no auth
+    for name, url in DIRECT_URLS:
+        if _download_direct(name, url, dest / "direct"):
+            roots.append(str(dest / "direct"))
+
+    # 4. Kaggle  only if a token happens to be configured
     for slug in KAGGLE_CANDIDATES:
         if _download_kaggle(slug, dest / slug.replace("/", "_")):
             roots.append(str(dest / slug.replace("/", "_")))
-    for name in HF_CANDIDATES:
-        if _download_hf(name, dest / name):
-            roots.append(str(dest / name))
+
     if not roots:
         print("No public datasets downloaded  will use synthetic data.")
     return roots
-
-
 # ===========================================================================
 # 3. CORE IMAGE PROCESSING
 # ===========================================================================
